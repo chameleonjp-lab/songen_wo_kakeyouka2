@@ -1066,6 +1066,8 @@
       margin-bottom: 14px;
     }
 
+    .result-png-download:not(.hidden) {display:block;text-align:center;color:#fff2cc;padding:10px;}
+
     .score-big {
       display: flex;
       flex-direction: column;
@@ -1681,7 +1683,7 @@
         </div>
         <div class="button-stack">
           <button id="resultShareBtn" class="common-x-share">Xでシェア</button><a class="common-ranking-link" href="https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=songen_wo_kakeyouka2">ランキング</a>
-          <button id="copyDetailBtn">詳細レポートをコピー</button>
+          <a id="resultPngDownload" class="result-png-download hidden" download="songen2-result.png"></a><button id="copyDetailBtn">詳細レポートをコピー</button>
           <button id="retryBtn" class="primary">もう一度遊ぶ</button>
           <button id="resultHomeBtn">ホームへ戻る</button>
           <button id="resultLabBtn">他のゲームで遊ぶ</button>
@@ -1995,6 +1997,7 @@ hitWidth: 46,
     }
 
     function showScreen(name) {
+      if (name !== "result" && dom.screens.result.classList.contains("active")) clearResultImage();
       Object.values(dom.screens).forEach((screen) => { if (screen) screen.classList.remove("active"); });
       if (dom.screens[name]) dom.screens[name].classList.add("active");
     }
@@ -3534,6 +3537,7 @@ hitWidth: 46,
         if (outcome === "win") runState.wins += 1;
       }
       showOutcomeAfterFinish(result);
+      report.fighterSnapshot = result.fighterSnapshot;
     }
 
     function showRewardSelection(report) {
@@ -3612,6 +3616,7 @@ hitWidth: 46,
         totalBattleScore,
         rewardScoreTotal: runState.rewardScoreTotal,
         finalParts: cloneParts(runState.playerCarryParts || state.player?.parts),
+        fighterSnapshot: last?.fighterSnapshot || null,
         reports: runState.battleReports.slice()
       };
     }
@@ -3693,8 +3698,34 @@ hitWidth: 46,
       }
     }
 
+    function captureOutcomeFighters() {
+      // Copy the actual outcome artwork now; never retain DOM references or read
+      // the mutable fighters again after reward selection or a new match.
+      const capture = (card) => {
+        const grid = card.querySelector(".body-grid");
+        if (!grid) return null;
+        const parts = Array.from(grid.children, (part) => ({
+          glyph: part.classList.contains("part-spacer") || part.classList.contains("empty") ? "" : part.textContent.trim(),
+          foot: part.classList.contains("foot-part"),
+          heart: part.classList.contains("heart-part")
+        }));
+        if (!parts.some((part) => part.glyph)) return null;
+        return {
+          parts,
+          name: card.querySelector(".outcome-name")?.textContent || "",
+          font: getComputedStyle(grid).fontFamily,
+          posture: card.classList.contains("posture-jump") ? "jump" : card.classList.contains("posture-crouch") ? "crouch" : "stand",
+          tone: card.classList.contains("winner") ? "win" : card.classList.contains("loser") ? "lose" : "neutral"
+        };
+      };
+      const player = capture(dom.outcomeCards.player);
+      const cpu = capture(dom.outcomeCards.cpu);
+      return player && cpu ? {player, cpu} : null;
+    }
+
     function showOutcomeAfterFinish(result) {
       renderOutcome(result);
+      result.fighterSnapshot = state.player && state.cpu ? captureOutcomeFighters() : null;
       updateOutcomeButtonLabel(result);
       dom.countdown.textContent = SongenI18n.t("s055");
       dom.countdown.classList.add("active");
@@ -3730,6 +3761,134 @@ hitWidth: 46,
       return lines.join("\n");
     }
 
+    let resultImageEpoch = 0;
+    let resultImageFile, resultImageUrl, resultImageBusy = false;
+    const resultPngDownload = $("resultPngDownload");
+
+    function clearResultImage() {
+      resultImageEpoch++;
+      resultImageFile = null;
+      resultImageBusy = false;
+      if (resultImageUrl) URL.revokeObjectURL(resultImageUrl);
+      resultImageUrl = null;
+      resultPngDownload.removeAttribute("href");
+      resultPngDownload.classList.add("hidden");
+    }
+
+    function makeResultImage(result) {
+      clearResultImage();
+      const epoch = resultImageEpoch;
+      const canvas = document.createElement("canvas");
+      canvas.width = 1200;
+      const duel = result.fighterSnapshot;
+      const detailOffset = duel ? 376 : 0;
+      canvas.height = 976 + detailOffset;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const font = getComputedStyle(dom.resultMain).fontFamily;
+      const grad = (a, b) => {
+        const g = ctx.createLinearGradient(0, 0, 0, canvas.height);
+        g.addColorStop(0, a); g.addColorStop(1, b);
+        return g;
+      };
+      const round = (x,y,w,h,r) => {
+        ctx.beginPath();
+        ctx.moveTo(x+r,y);
+        ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);
+        ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();
+      };
+      const fit = (text,x,y,size,width,color,weight=700,align="center") => {
+        ctx.textAlign = align;
+        ctx.fillStyle = color;
+        ctx.font = weight+" "+size+"px "+font;
+        ctx.fillText(text, x,y,width);
+      };
+      ctx.fillStyle = grad("#27243b","#0e1020");ctx.fillRect(0,0,1200,canvas.height);
+      round(42,42,1116,canvas.height-84,32);
+      ctx.fillStyle = grad("#232238","#17182a");ctx.fill();
+      ctx.strokeStyle="#515068";ctx.lineWidth=2;ctx.stroke();
+      fit(result.reports ? dom.resultMain.textContent : GAME.title,600,141,66,1000,"#fff6ed",900);
+      fit(result.reports ? dom.resultSub.textContent : dom.resultMain.textContent+" / "+dom.resultSub.textContent,600,214,41,1000,"#fff2cc");
+      if (result.reports) fit(SongenI18n.t("s158",[result.wins,result.maxBattles]),600,266,29,1000,"#d6cced");
+      const heading = dom.scoreBig.querySelector(".score-label");
+      const score = dom.scoreBig.querySelector(".score-number");
+      const gold = ctx.createLinearGradient(0,285,0,477);
+      gold.addColorStop(0,"#fff7df");gold.addColorStop(.55,"#ffd36b");gold.addColorStop(1,"#e0a236");
+      if (heading) fit(heading.textContent,600,345,49,960,gold,900);
+      fit(score?.textContent || dom.scoreBig.textContent,600,470,124,960,gold,900);
+      if (duel) {
+        const drawFighter = (fighter, center) => {
+          const isWinner = fighter.tone === "win";
+          const isLoser = fighter.tone === "lose";
+          ctx.save();
+          round(center-197,522,394,342,25);
+          const fill = ctx.createLinearGradient(0,522,0,864);
+          fill.addColorStop(0,isWinner?"#24383a":"#2a293e");
+          fill.addColorStop(1,"#171827");
+          ctx.fillStyle=fill;ctx.fill();
+          ctx.strokeStyle=isWinner?"#58b891":isLoser?"#b67283":"#625b75";
+          ctx.lineWidth=2;ctx.stroke();
+          round(center-158,546,316,45,18);
+          ctx.fillStyle="#181825";ctx.fill();
+          fit(fighter.name,center,578,30,288,"#fff9e4",800);
+          const offset = fighter.posture === "jump" ? -21 : fighter.posture === "crouch" ? 25 : 0;
+          const crowd = fighter.posture === "crouch" ? .94 : 1;
+          const family = fighter.font || '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", system-ui, sans-serif';
+          ctx.textAlign="center";
+          ctx.textBaseline="middle";
+          ctx.fillStyle="#fff9e4";
+          for (const [i, part] of fighter.parts.entries()) {
+            if (!part.glyph) continue;
+            ctx.font="68px "+family;
+            ctx.shadowColor=part.heart?"rgba(255,85,85,.45)":"rgba(0,0,0,.45)";
+            ctx.shadowBlur=part.heart?12:5;
+            ctx.fillText(part.glyph,center+(i%3-1)*71-(part.foot?35:0),653+Math.floor(i/3)*70*crowd+offset,79);
+          }
+          ctx.restore();
+        };
+        drawFighter(duel.player,343);
+        fit("VS",600,700,43,84,"#d6cced",900);
+        drawFighter(duel.cpu,857);
+      }
+      round(94,526+detailOffset,1012,308,21); ctx.fillStyle="#151524";ctx.fill();ctx.strokeStyle="#46435b";ctx.stroke();
+      [...dom.scoreBig.nextElementSibling.querySelectorAll(".break-row")].forEach((row,i) => {
+        const y=570+detailOffset+i*59;
+        if (i) {ctx.fillStyle="#413d52";ctx.fillRect(108,y-39,984,1);}
+        fit(row.firstElementChild.textContent,127,y,34,660,"#c8bdd9",600,"left");
+        fit(row.lastElementChild.textContent,1071,y,35,240,"#fff6ed",800,"right");
+      });
+      if (!duel && result.reports) {
+        const last = result.reports.at(-1);
+        if (last?.enemyName) fit(last.playerName+" · "+last.enemyName,600,893,28,960,"#ddd1e8");
+      }
+      canvas.toBlob(blob => {
+        if (!blob || epoch !== resultImageEpoch) return;
+        try { resultImageFile = new File([blob],"songen2-result.png",{type:"image/png"}); } catch (_) { resultImageFile = null; }
+        resultImageUrl = URL.createObjectURL(blob);
+        resultPngDownload.href = resultImageUrl;
+        resultPngDownload.textContent = "↓ PNG";
+        resultPngDownload.classList.remove("hidden");
+      },"image/png");
+    }
+
+    async function shareResultImage(result) {
+      if (resultImageBusy) return;
+      const post = result.reports ? makeTotalShareText(result) : makeShareText(result);
+      if (!resultImageUrl) { shareText(post); return; }
+      const data = {files:[resultImageFile],text:post.replace(GAME.url,"").trim(),url:GAME.url};
+      let canShare = false;
+      try { canShare = !!resultImageFile && typeof navigator.share === "function" && navigator.canShare?.(data) === true; } catch {}
+      if (canShare) {
+        const epoch = resultImageEpoch;
+        resultImageBusy = true;
+        try {await navigator.share(data);return;}
+        catch (error) {if (error?.name === "AbortError" || epoch !== resultImageEpoch) return;}
+        finally {if (epoch === resultImageEpoch) resultImageBusy = false;}
+      }
+      resultPngDownload.click();
+      shareText(post);
+    }
+
     function populateResult(result) {
       if (result && result.reports) {
         dom.resultMain.textContent = GAME.title;
@@ -3748,6 +3907,7 @@ hitWidth: 46,
         if (dom.clientVersionText) dom.clientVersionText.textContent = `version: ${GAME.version}`;
         updateResendButtonVisibility();
         renderRankingMessage(SongenI18n.t("s072"));
+        makeResultImage(result);
         return;
       }
       const info = RESULT_TEXT[result.outcome] || RESULT_TEXT.draw;
@@ -3765,6 +3925,7 @@ hitWidth: 46,
       if (dom.clientVersionText) dom.clientVersionText.textContent = `version: ${GAME.version}`;
       updateResendButtonVisibility();
       renderRankingMessage(SongenI18n.t("s072"));
+      makeResultImage(result);
     }
 
     const PENDING_SCORES_KEY = "songen_wo_kakeyouka2_receipts_v2";
@@ -4165,7 +4326,7 @@ function getSupabasePublishableKey() {
       });
       bindTapButton(dom.buttons.resultHome, stopBattleAndReturnHome);
       bindTapButton(dom.buttons.resultShare, () => {
-        if (runState.result) shareText(makeTotalShareText(runState.result));
+        if (runState.result || lastResult) void shareResultImage(runState.result || lastResult);
       });
       bindTapButton(dom.buttons.copyDetail, async () => {
         const text = runState.result ? makeDetailedReportText(runState.result) : "";
