@@ -36,6 +36,15 @@ try {
    return {calls:calls.sort((left,right)=>left[1].localeCompare(right[1])),old:JSON.parse(localStorage.getItem(first)),accepted:localStorage.getItem(second)};
  },{a,b,t,first,second});
  assert.deepEqual(answer,{calls:[['songen_wo_kakeyouka2',a,t],['songen_wo_kakeyouka2',b,t+2000]],old:{startedAt:t,legacyAttempted:false},accepted:null});
+ await right.reload();
+ const recovered=await right.evaluate(async({first,second})=>{
+   const calls=[];
+   const out=make(async(slug,data)=>{calls.push([slug,data.id,data.startedAt]);return true;});
+   await out.flush();
+   await out.flush();
+   return {calls,older:localStorage.getItem(first),later:localStorage.getItem(second)};
+ },{first,second});
+ assert.deepEqual(recovered,{calls:[['songen_wo_kakeyouka2',a,t]],older:null,later:null});
  await left.evaluate(({t,first})=>{
   localStorage.clear();
   localStorage.setItem(first,JSON.stringify({startedAt:t,legacyAttempted:false}));
