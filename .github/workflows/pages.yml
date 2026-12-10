@@ -39,6 +39,12 @@ jobs:
       - run: npm run test:browser
         env:
           HOME: /root
+      - name: Verify start receipt isolation across tabs in both browsers
+        env:
+          HOME: /root
+        run: |
+          node tests/play-start-handoff-isolation.browser.mjs
+          BROWSER_ENGINE=webkit node tests/play-start-handoff-isolation.browser.mjs
       - run: node scripts/share-capture.mjs
         env:
           HOME: /root
