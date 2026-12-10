@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {createServer} from 'node:http';
-const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE||'playwright');
+const engines=createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE||'playwright');
+const engine=process.env.BROWSER_ENGINE||'chromium';
+assert.ok(['chromium','webkit'].includes(engine));
 const html=await readFile(new URL('../index.html',import.meta.url),'utf8');
 const impl=html.slice(html.indexOf('const START_COUNT_SLUG = "songen_wo_kakeyouka2";'),html.indexOf('return createSongen2StartHandoff(win);'));
 const a='11111111-1111-4111-8111-111111111111',b='22222222-2222-4222-8222-222222222222';
@@ -19,8 +21,8 @@ const server=createServer((_req,res)=>res.writeHead(200,{'content-type':'text/ht
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 let browser;
 try {
- browser=await chromium.launch({...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
- const ctx=await browser.newContext();
+ browser=await engines[engine].launch(engine==='chromium'?{...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']}:undefined);
+ const ctx=await browser.newContext({serviceWorkers:'block'});
  const origin='http://127.0.0.1:'+server.address().port+'/';
  await ctx.route('**/*',req=>req.request().url().startsWith(origin)?req.continue():req.abort());
  const [left,right]=await Promise.all([ctx.newPage(),ctx.newPage()]);
@@ -43,5 +45,5 @@ try {
  await right.evaluate(({first,t})=>localStorage.setItem(first,JSON.stringify({startedAt:t+50,legacyAttempted:false})),{first,t});
  await left.evaluate(async()=>{allowMove();await pending.flush();});
  assert.deepEqual(await right.evaluate(first=>JSON.parse(localStorage.getItem(first)),first),{startedAt:t+50,legacyAttempted:false});
- console.log('Chromium: a deferred start does not block a later JST-day start; a newer local value is never deleted.');
+ console.log(engine+': a deferred start does not block a later JST-day start; a newer local value is never deleted.');
 }finally{await browser?.close();server.close();}
