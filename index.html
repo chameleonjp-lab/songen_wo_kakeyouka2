@@ -2440,7 +2440,19 @@ hitWidth: 46,
         }
         win.addEventListener("online", flush);
         win.addEventListener("pageshow", flush);
-        win.addEventListener("pagehide", flush);
+        win.addEventListener("pagehide", () => {
+          // Only rescue starts never observed on disk. A removed saved receipt
+          // may already have been acknowledged in a different tab.
+          for (const id of createdHere) {
+            if (observedOnDisk.has(id) || backed.has(id) || conflicts.has(id)) continue;
+            const receipt = memory.get(id);
+            if (!receipt) continue;
+            try {
+              if (win.localStorage.getItem(keyPrefix + id) === null) persist(id, receipt);
+            } catch { report("start_storage_read_failed"); }
+          }
+          void flush();
+        });
         void flush();
         return {record, flush};
       }
