@@ -12,10 +12,10 @@ const first='songen_wo_kakeyouka2:play-start-handoff:v1:'+a,second='songen_wo_ka
 const t=Date.parse('2026-12-09T14:59:59Z');
 const server=createServer((_req,res)=>res.writeHead(200,{'content-type':'text/html'}).end(`<!doctype html><script>
  ${impl}
- window.make=function(write){
+ window.make=function(write,io={}){
    const host={navigator,localStorage,crypto,dispatchEvent:event=>dispatchEvent(event),
-     addEventListener(){},setTimeout(){return 1},clearTimeout(){}};
-   return createSongen2StartHandoff(host,{enabled:true,now:()=>${t},load:async()=>({PLAY_START_DURABLE_HANDOFF:1,recordPlayStart:write})});
+     addEventListener(){},setTimeout(){return 1},clearTimeout(){},...io.host};
+   return createSongen2StartHandoff(host,{enabled:true,now:()=>${t},load:io.load??(async()=>({PLAY_START_DURABLE_HANDOFF:1,recordPlayStart:write})), ...io.clock});
  };
  </script>`));
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -55,4 +55,52 @@ try {
  await left.evaluate(async()=>{allowMove();await pending.flush();});
  assert.deepEqual(await right.evaluate(first=>JSON.parse(localStorage.getItem(first)),first),{startedAt:t+50,legacyAttempted:false});
  console.log(engine+': a deferred start does not block a later JST-day start; a newer local value is never deleted.');
+ const compound=await browser.newContext({serviceWorkers:'block'});
+ await compound.route('**/*',route=>route.request().url().startsWith(origin)?route.continue():route.abort());
+ const writer=await compound.newPage();
+ await writer.goto(origin);
+ const key='songen_wo_kakeyouka2:play-start-handoff:v1:33333333-3333-4333-8333-333333333333';
+ const backupDb='songen_wo_kakeyouka2:pre-client-start-backup:v1';
+ const saved=page=>page.evaluate(dbName=>new Promise((resolve,reject)=>{
+   const open=indexedDB.open(dbName,1);
+   open.onupgradeneeded=()=>open.transaction.abort();
+   open.onerror=()=>reject(open.error);
+   open.onsuccess=()=>{
+     const db=open.result, tx=db.transaction('receipts','readonly');
+     const data=tx.objectStore('receipts').getAll();
+     data.onerror=()=>{db.close();reject(data.error);};
+     data.onsuccess=()=>{db.close();resolve(data.result.map(JSON.parse));};
+   };
+ }),backupDb);
+ const fault=await writer.evaluate(async({key,backupDb,t})=>{
+   const id=key.split(':').at(-1);
+   const idle=make(()=>false,{host:{indexedDB,IDBKeyRange}});
+   await idle.flush();
+   const cold=(await indexedDB.databases()).some(db=>db.name===backupDb);
+   let attempts=0;
+   const badStore={length:0,key:()=>null,getItem:()=>null,setItem(){throw Error('isolated quota full');},removeItem(){}};
+   const blocked=make(()=>false,{load:async()=>{attempts++;throw Error('isolated 503');},host:{localStorage:badStore,indexedDB,IDBKeyRange}});
+   blocked.record(id);
+   await blocked.flush();
+   return {attempts,local:localStorage.getItem(key),cold,t};
+ },{key,backupDb,t});
+ assert.equal(fault.attempts,1);
+ assert.equal(fault.local,null);
+ assert.equal(fault.cold,false);
+ assert.deepEqual(await saved(writer),[{startedAt:t,legacyAttempted:false}]);
+ await writer.close();
+ const reload=await compound.newPage();
+ await reload.goto(origin);
+ const opened=await reload.evaluate(async()=>{
+   const received=[];
+   const receiver=Object.assign(()=>false,{durable:async(slug,record)=>{received.push({slug,...record});return true;}});
+   const client=make(receiver,{host:{indexedDB,IDBKeyRange}});
+   await client.flush();
+   await client.flush();
+   return received;
+ });
+ assert.deepEqual(opened,[{slug:'songen_wo_kakeyouka2',id:key.split(':').at(-1),mode:'default',startedAt:t,legacyOwned:true}]);
+ assert.deepEqual(await saved(reload),[]);
+ await compound.close();
+ console.log(engine+': a failed module import and denied LocalStorage preserve an exact IndexedDB-only start across close and reopen.');
 }finally{await browser?.close();server.close();}
