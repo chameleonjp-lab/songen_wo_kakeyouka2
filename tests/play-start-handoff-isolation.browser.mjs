@@ -159,6 +159,18 @@ try {
    });
    localStorage.setItem(key,JSON.stringify({startedAt:t+3000,legacyAttempted:false}));
  },{key,backupDb,t});
+ const ambiguous=await sibling.evaluate(async backupDb=>{
+   const calls=[],timers=[];
+   const receiver=Object.assign((_slug,row)=>{calls.push(row);return false;},{durable:async(_slug,row)=>{calls.push(row);return false;}});
+   const gate={open(...args){
+     if(args[0]===backupDb)throw new DOMException('cannot yet check another copy','InvalidStateError');
+     return indexedDB.open(...args);
+   }};
+   const tab=make(receiver,{host:{indexedDB:gate,IDBKeyRange,setTimeout(fn,ms){timers.push({fn,ms});return timers.length;}}});
+   await tab.flush();
+   return {calls,readWait:timers.map(t=>t.ms)};
+ },backupDb);
+ assert.deepEqual(ambiguous,{calls:[],readWait:[15_000]},'an unreadable saved copy cannot validate the local timestamp');
  assert.deepEqual(await restored(sibling),[],'conflicting durable copies must not send');
  assert.deepEqual(await saved(reload),[{startedAt:t,legacyAttempted:false}]);
  assert.deepEqual(await reload.evaluate(key=>JSON.parse(localStorage.getItem(key)),key),{startedAt:t+3000,legacyAttempted:false});
