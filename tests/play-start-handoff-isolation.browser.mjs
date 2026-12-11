@@ -21,7 +21,7 @@ const server=createServer((_req,res)=>res.writeHead(200,{'content-type':'text/ht
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 let browser;
 try {
- browser=await engines[engine].launch(engine==='chromium'?{...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']}:undefined);
+ browser=await engines[engine].launch(engine==='chromium'?{...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']}:(process.env.WEBKIT_PATH?{executablePath:process.env.WEBKIT_PATH}:undefined));
  const ctx=await browser.newContext({serviceWorkers:'block'});
  const origin='http://127.0.0.1:'+server.address().port+'/';
  await ctx.route('**/*',req=>req.request().url().startsWith(origin)?req.continue():req.abort());
@@ -175,5 +175,47 @@ try {
  assert.deepEqual(await saved(reload),[{startedAt:t,legacyAttempted:false}]);
  assert.deepEqual(await reload.evaluate(key=>JSON.parse(localStorage.getItem(key)),key),{startedAt:t+3000,legacyAttempted:false});
  await compound.close();
+
+ // Reject the first write and remove the backup getter. At pagehide only
+ // the primary storage is restored; no online wake or external service.
+ const ending=await browser.newContext({serviceWorkers:'block'});
+ await ending.route('**/*', req=>req.request().url().startsWith(origin)?req.continue():req.abort());
+ try {
+   const close=await ending.newPage();
+   await close.goto(origin);
+   const captured=await close.evaluate(({a,b,first,second,t})=>{
+     let writable=false;
+     const events={}, calls=[];
+     const storage={get length(){return localStorage.length;},key:i=>localStorage.key(i),
+       getItem:k=>localStorage.getItem(k),setItem:(k,v)=>{if(!writable)throw Error('fixture denied');localStorage.setItem(k,v);},
+       removeItem:k=>localStorage.removeItem(k)};
+     const handoff=make((_slug,data)=>{calls.push(data);return true;},{host:{
+       navigator:{onLine:false},localStorage:storage,addEventListener(type,handle){events[type]=handle;},
+       indexedDB:undefined
+     }});
+     handoff.record(a);handoff.record(b);const missing=localStorage.getItem(first);
+     writable=true;
+     const original=JSON.stringify({startedAt:t-1,legacyAttempted:true});
+     localStorage.setItem(second,original);
+     events.pagehide();events.pagehide();
+     return {missing,first:JSON.parse(localStorage.getItem(first)),second:localStorage.getItem(second),original,calls};
+   },{a,b,first,second,t});
+   assert.equal(captured.missing,null);
+   assert.deepEqual(captured.first,{startedAt:t,legacyAttempted:false});
+   assert.equal(captured.second,captured.original,'must not overwrite a preexisting receipt and its route marker');
+   assert.deepEqual(captured.calls,[]);
+   await close.close();
+   const revisit=await ending.newPage();
+   await revisit.goto(origin);
+   const calls=await revisit.evaluate(async ({first,second,t})=>{
+     const got=[];
+     const live=make((_slug,p)=>{got.push(p);return true;},{clock:{now:()=>t+5000}});
+     await live.flush();await live.flush();
+     assertNoStoredRows();
+     function assertNoStoredRows(){if(localStorage.getItem(first)!==null||localStorage.getItem(second)!==null)throw Error('receipts not handed off');}
+     return got;
+   },{first,second,t});
+   assert.deepEqual(calls,[{id:a,mode:'default',startedAt:t},{id:b,mode:'default',startedAt:t-1,legacyOwned:true}]);
+ } finally {await ending.close();}
  console.log(engine+': a failed module import and denied LocalStorage preserve an exact IndexedDB-only start across close, reopen and two concurrent tabs.');
 }finally{await browser?.close();server.close();}
