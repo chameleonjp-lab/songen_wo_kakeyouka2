@@ -2210,7 +2210,8 @@ hitWidth: 46,
           writing.set(id,task);
         }
         function restoreBackup() {
-          if (!backup || backupReadTimer !== undefined) return Promise.resolve();
+          if (!backup) return Promise.resolve(true);
+          if (backupReadTimer !== undefined) return Promise.resolve(false);
           if (restoring) return restoring;
           restoring=(async()=>{
             await Promise.all([...writing.values()]);
@@ -2228,7 +2229,7 @@ hitWidth: 46,
                   void flush();
                 }, backupReadDelays[backupReadFailures++]);
               }
-              return;
+              return false;
             }
             for (const {key,raw} of rows) {
               const id=key.slice(keyPrefix.length);
@@ -2257,7 +2258,8 @@ hitWidth: 46,
                 backed.delete(id);
               }catch{report("start_storage_read_failed");}
             }
-          })().catch(()=>report("start_backup_read_failed")).finally(()=>{restoring=undefined;});
+            return true;
+          })().catch(()=>{report("start_backup_read_failed");return false;}).finally(()=>{restoring=undefined;});
           return restoring;
         }
         function record(existing) {
@@ -2318,7 +2320,9 @@ hitWidth: 46,
             timer = win.setTimeout(flush, Math.max(1000, retryAt-now()));
         }
         function flush() {
-          if (backup && !task) return restoreBackup().then(flushRecovered);
+          // Do not transfer a local receipt until the backup has been checked:
+          // the same ID may exist there with a different timestamp.
+          if (backup && !task) return restoreBackup().then(ready=>ready ? flushRecovered() : undefined);
           return flushRecovered();
         }
         function flushRecovered() {
