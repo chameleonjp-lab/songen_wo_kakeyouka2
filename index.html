@@ -2153,6 +2153,8 @@ hitWidth: 46,
         const observedOnDisk = new Set();
         const backup = createBackup(win), backed = new Map(), writing = new Map(), conflicts = new Set();
         let restoring;
+        let backupReadTimer, backupReadFailures = 0;
+        const backupReadDelays = [15_000, 30_000, 60_000];
         let module;
         let task;
         let timer;
@@ -2208,11 +2210,26 @@ hitWidth: 46,
           writing.set(id,task);
         }
         function restoreBackup() {
-          if (!backup) return Promise.resolve();
+          if (!backup || backupReadTimer !== undefined) return Promise.resolve();
           if (restoring) return restoring;
           restoring=(async()=>{
             await Promise.all([...writing.values()]);
-            const rows=await backup.list(keyPrefix);
+            let rows;
+            try {
+              rows=await backup.list(keyPrefix);
+              backupReadFailures=0;
+            } catch {
+              report("start_backup_read_failed");
+              // An unreadable backup is not evidence that the queue is empty.
+              // Retry only the local scan on a bounded timer, not the transport.
+              if (win.navigator.onLine !== false && backupReadFailures < backupReadDelays.length) {
+                backupReadTimer=win.setTimeout(() => {
+                  backupReadTimer=undefined;
+                  void flush();
+                }, backupReadDelays[backupReadFailures++]);
+              }
+              return;
+            }
             for (const {key,raw} of rows) {
               const id=key.slice(keyPrefix.length);
               if (!pattern.test(id)) continue;
