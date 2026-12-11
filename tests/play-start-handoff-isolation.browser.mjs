@@ -89,18 +89,39 @@ try {
  assert.equal(fault.cold,false);
  assert.deepEqual(await saved(writer),[{startedAt:t,legacyAttempted:false}]);
  await writer.close();
- const reload=await compound.newPage();
- await reload.goto(origin);
- const opened=await reload.evaluate(async()=>{
+ const [reload,sibling]=await Promise.all([compound.newPage(),compound.newPage()]);
+ await Promise.all([reload.goto(origin),sibling.goto(origin)]);
+ const restored=page=>page.evaluate(async()=>{
    const received=[];
-   const receiver=Object.assign(()=>false,{durable:async(slug,record)=>{received.push({slug,...record});return true;}});
+   const receiver=Object.assign(()=>false,{durable:async(slug,record)=>{
+     received.push({slug,...record});
+     await new Promise(resolve=>window.setTimeout(resolve,80));
+     return true;
+   }});
    const client=make(receiver,{host:{indexedDB,IDBKeyRange}});
    await client.flush();
    await client.flush();
    return received;
  });
+ const opened=(await Promise.all([restored(reload),restored(sibling)])).flat();
  assert.deepEqual(opened,[{slug:'songen_wo_kakeyouka2',id:key.split(':').at(-1),mode:'default',startedAt:t,legacyOwned:true}]);
  assert.deepEqual(await saved(reload),[]);
+ assert.deepEqual(await restored(sibling),[]);
+ await reload.evaluate(async({key,backupDb,t})=>{
+   const open=indexedDB.open(backupDb,1);
+   await new Promise((resolve,reject)=>{
+     open.onerror=()=>reject(open.error);
+     open.onsuccess=()=>{
+       const db=open.result, tx=db.transaction('receipts','readwrite');
+       tx.oncomplete=()=>{db.close();resolve();};tx.onabort=()=>{db.close();reject(tx.error);};
+       tx.objectStore('receipts').put(JSON.stringify({startedAt:t,legacyAttempted:false}),key);
+     };
+   });
+   localStorage.setItem(key,JSON.stringify({startedAt:t+3000,legacyAttempted:false}));
+ },{key,backupDb,t});
+ assert.deepEqual(await restored(sibling),[],'conflicting durable copies must not send');
+ assert.deepEqual(await saved(reload),[{startedAt:t,legacyAttempted:false}]);
+ assert.deepEqual(await reload.evaluate(key=>JSON.parse(localStorage.getItem(key)),key),{startedAt:t+3000,legacyAttempted:false});
  await compound.close();
- console.log(engine+': a failed module import and denied LocalStorage preserve an exact IndexedDB-only start across close and reopen.');
+ console.log(engine+': a failed module import and denied LocalStorage preserve an exact IndexedDB-only start across close, reopen and two concurrent tabs.');
 }finally{await browser?.close();server.close();}

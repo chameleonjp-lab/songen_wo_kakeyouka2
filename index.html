@@ -2330,9 +2330,20 @@ hitWidth: 46,
               if(conflicts.has(id))continue;
               const handoff = async () => {
                 const key = keyPrefix + id;
-                const backupRaw=backed.get(id);
+                let backupRaw=backed.get(id);
                 let raw;
                 try { raw = win.localStorage.getItem(key); } catch { report("start_storage_read_failed"); }
+                if (backupRaw!==undefined) {
+                  // Check again inside the lock: another tab may have acknowledged
+                  // its snapshot while this tab was still opening the shared module.
+                  const fresh=(await backup.list(key)).find(item=>item.key===key);
+                  if(!fresh){
+                    backed.delete(id);backupRaw=undefined;
+                    if(raw==null){memory.delete(id);createdHere.delete(id);observedOnDisk.delete(id);return;}
+                  }else if(fresh.raw!==backupRaw){
+                    conflicts.add(id);report("start_backup_identity_conflict");return;
+                  }
+                }
                 if (raw === null && observedOnDisk.has(id) && backupRaw===undefined) {
                   // We only found this copy on disk; another tab has already moved it.
                   memory.delete(id);
