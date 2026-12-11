@@ -2153,6 +2153,8 @@ hitWidth: 46,
         const observedOnDisk = new Set();
         const backup = createBackup(win), backed = new Map(), writing = new Map(), conflicts = new Set();
         let restoring;
+        let backupReadTimer, backupReadFailures = 0;
+        const backupReadDelays = [15_000, 30_000, 60_000];
         let module;
         let task;
         let timer;
@@ -2208,11 +2210,27 @@ hitWidth: 46,
           writing.set(id,task);
         }
         function restoreBackup() {
-          if (!backup) return Promise.resolve();
+          if (!backup) return Promise.resolve(true);
+          if (backupReadTimer !== undefined) return Promise.resolve(false);
           if (restoring) return restoring;
           restoring=(async()=>{
             await Promise.all([...writing.values()]);
-            const rows=await backup.list(keyPrefix);
+            let rows;
+            try {
+              rows=await backup.list(keyPrefix);
+              backupReadFailures=0;
+            } catch {
+              report("start_backup_read_failed");
+              // An unreadable backup is not evidence that the queue is empty.
+              // Retry only the local scan on a bounded timer, not the transport.
+              if (win.navigator.onLine !== false && backupReadFailures < backupReadDelays.length) {
+                backupReadTimer=win.setTimeout(() => {
+                  backupReadTimer=undefined;
+                  void flush();
+                }, backupReadDelays[backupReadFailures++]);
+              }
+              return false;
+            }
             for (const {key,raw} of rows) {
               const id=key.slice(keyPrefix.length);
               if (!pattern.test(id)) continue;
@@ -2240,7 +2258,8 @@ hitWidth: 46,
                 backed.delete(id);
               }catch{report("start_storage_read_failed");}
             }
-          })().catch(()=>report("start_backup_read_failed")).finally(()=>{restoring=undefined;});
+            return true;
+          })().catch(()=>{report("start_backup_read_failed");return false;}).finally(()=>{restoring=undefined;});
           return restoring;
         }
         function record(existing) {
@@ -2301,7 +2320,9 @@ hitWidth: 46,
             timer = win.setTimeout(flush, Math.max(1000, retryAt-now()));
         }
         function flush() {
-          if (backup && !task) return restoreBackup().then(flushRecovered);
+          // Do not transfer a local receipt until the backup has been checked:
+          // the same ID may exist there with a different timestamp.
+          if (backup && !task) return restoreBackup().then(ready=>ready ? flushRecovered() : undefined);
           return flushRecovered();
         }
         function flushRecovered() {

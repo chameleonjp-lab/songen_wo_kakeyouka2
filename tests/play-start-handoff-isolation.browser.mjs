@@ -107,6 +107,46 @@ try {
  assert.deepEqual(opened,[{slug:'songen_wo_kakeyouka2',id:key.split(':').at(-1),mode:'default',startedAt:t,legacyOwned:true}]);
  assert.deepEqual(await saved(reload),[]);
  assert.deepEqual(await restored(sibling),[]);
+ const scanKey='songen_wo_kakeyouka2:play-start-handoff:v1:44444444-4444-4444-8444-444444444444';
+ const offline=await compound.newPage();
+ await offline.goto(origin);
+ await offline.evaluate(async({scanKey,t})=>{
+   const out=make(()=>false,{host:{navigator:{onLine:false},indexedDB,IDBKeyRange,
+     localStorage:{length:0,key:()=>null,getItem:()=>null,setItem(){throw Error('isolated quota full');}}},
+     clock:{now:()=>t}});
+   out.record(scanKey.split(':').at(-1));
+   await out.flush();
+ },{scanKey,t});
+ await offline.close();
+ const retry=await compound.newPage();
+ await retry.goto(origin);
+ const scanned=await retry.evaluate(async({backupDb,t})=>{
+   const seen=[], timers=[], state={failed:true,blockedAttempts:0,realReadAttempts:0};
+   const shared=Object.assign(()=>false,{durable:async(slug,record)=>{seen.push({slug,...record});return true;}});
+   const gateway={open(...args){
+     if(args[0]===backupDb){
+       if(state.failed){state.blockedAttempts++;throw new DOMException('isolated temporary read failure','InvalidStateError');}
+       state.realReadAttempts++;
+     }
+     return indexedDB.open(...args);
+   }};
+   const tab=make(shared,{load:async()=>({PLAY_START_DURABLE_HANDOFF:1,recordPlayStart:shared}),host:{indexedDB:gateway,IDBKeyRange,
+     setTimeout(fn,ms){timers.push({fn,ms});return timers.length;}},clock:{now:()=>t}});
+   await tab.flush();
+   const initial={calls:seen.length,delays:timers.map(t=>t.ms)};
+   // No focus, reload or manual call before the scheduled callback fires.
+   state.failed=false;
+   timers.shift()?.fn();
+   for(let i=0;i<100&&!seen.length;i++)await new Promise(r=>setTimeout(r,10));
+   const countBeforeWait=seen.length;
+   if(countBeforeWait)await tab.flush(); // only await cleanup once the callback has offered the receipt
+   return {initial,countBeforeWait,seen,scheduled:timers.length};
+ },{backupDb,t});
+ assert.deepEqual(scanned,{initial:{calls:0,delays:[15000]},countBeforeWait:1,seen:[{
+   slug:'songen_wo_kakeyouka2',id:scanKey.split(':').at(-1),mode:'default',startedAt:t,legacyOwned:true
+ }],scheduled:0});
+ assert.deepEqual(await saved(retry),[]);
+ await retry.close();
  await reload.evaluate(async({key,backupDb,t})=>{
    const open=indexedDB.open(backupDb,1);
    await new Promise((resolve,reject)=>{
@@ -119,6 +159,18 @@ try {
    });
    localStorage.setItem(key,JSON.stringify({startedAt:t+3000,legacyAttempted:false}));
  },{key,backupDb,t});
+ const ambiguous=await sibling.evaluate(async backupDb=>{
+   const calls=[],timers=[];
+   const receiver=Object.assign((_slug,row)=>{calls.push(row);return false;},{durable:async(_slug,row)=>{calls.push(row);return false;}});
+   const gate={open(...args){
+     if(args[0]===backupDb)throw new DOMException('cannot yet check another copy','InvalidStateError');
+     return indexedDB.open(...args);
+   }};
+   const tab=make(receiver,{host:{indexedDB:gate,IDBKeyRange,setTimeout(fn,ms){timers.push({fn,ms});return timers.length;}}});
+   await tab.flush();
+   return {calls,readWait:timers.map(t=>t.ms)};
+ },backupDb);
+ assert.deepEqual(ambiguous,{calls:[],readWait:[15_000]},'an unreadable saved copy cannot validate the local timestamp');
  assert.deepEqual(await restored(sibling),[],'conflicting durable copies must not send');
  assert.deepEqual(await saved(reload),[{startedAt:t,legacyAttempted:false}]);
  assert.deepEqual(await reload.evaluate(key=>JSON.parse(localStorage.getItem(key)),key),{startedAt:t+3000,legacyAttempted:false});
