@@ -216,6 +216,28 @@ try {
      return got;
    },{first,second,t});
    assert.deepEqual(calls,[{id:a,mode:'default',startedAt:t},{id:b,mode:'default',startedAt:t-1,legacyOwned:true}]);
+   // A second tab can adopt a receipt while the original tab is offline.
+   // Its later pagehide must not recreate the already transferred row.
+   const original=await ending.newPage();
+   await original.goto(origin);
+   await original.evaluate(id=>{
+     const events={};
+     const tab=make(()=>{throw Error('offline fixture cannot send');},{host:{
+       navigator:{onLine:false},addEventListener(type,handle){events[type]=handle;}
+     }});
+     tab.record(id);
+     window.finishFixturePage=()=>events.pagehide();
+   },a);
+   const adopted=await revisit.evaluate(async id=>{
+     const got=[];
+     const tab=make((_slug,p)=>{got.push(p);return true;});
+     await tab.flush();
+     return got.map(p=>p.id).filter(item=>item===id);
+   },a);
+   assert.deepEqual(adopted,[a]);
+   assert.equal(await original.evaluate(key=>localStorage.getItem(key),first),null);
+   await original.evaluate(()=>window.finishFixturePage());
+   assert.equal(await original.evaluate(key=>localStorage.getItem(key),first),null);
  } finally {await ending.close();}
  console.log(engine+': a failed module import and denied LocalStorage preserve an exact IndexedDB-only start across close, reopen and two concurrent tabs.');
 }finally{await browser?.close();server.close();}
