@@ -106,7 +106,7 @@ test('a durable receiver that owns the start cancels the local retry and prevent
   clearTimeout(token){timers.delete(token);},
  };
  const receiver=Object.assign(()=>assert.fail('a memory-only start needs durable ownership'),{
-  durable:async(_slug,p)=>{saved.push(p);return true;},
+  durable:async(_slug,p)=>{saved.push({...p});return true;},
  });
  const client=expose(host,{enabled:true,now:()=>at,load:async()=>({PLAY_START_DURABLE_HANDOFF:1,recordPlayStart:receiver})});
  client.record(a);
