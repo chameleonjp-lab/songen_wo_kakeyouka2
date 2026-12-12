@@ -92,3 +92,27 @@ test('a new start added while one handoff is in flight is retained and processed
  assert.equal(f.rows.get(prefix+a),raw(0));
  assert.equal(f.rows.has(prefix+b),false);
 });
+
+test('a durable receiver that owns the start cancels the local retry and prevents recreation',async()=>{
+ const saved=[], timers=new Map(), events=new Map(), rows=new Map();
+ let ready=false;
+ const host={
+  navigator:{onLine:true},get localStorage(){
+   if(!ready)throw Error('denied initially');
+   return {getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v),length:0};
+  },
+  addEventListener(n,f){events.set(n,f);},
+  setTimeout(fn,ms){const token=Symbol();timers.set(token,{fn,ms});return token;},
+  clearTimeout(token){timers.delete(token);},
+ };
+ const receiver=Object.assign(()=>assert.fail('a memory-only start needs durable ownership'),{
+  durable:async(_slug,p)=>{saved.push(p);return true;},
+ });
+ const client=expose(host,{enabled:true,now:()=>at,load:async()=>({PLAY_START_DURABLE_HANDOFF:1,recordPlayStart:receiver})});
+ client.record(a);
+ await client.flush();
+ assert.deepEqual(saved,[{id:a,mode:'default',startedAt:at}]);
+ assert.equal(timers.size,0,'no retry for an already durably transferred start');
+ ready=true;events.get('pagehide')();await client.flush();
+ assert.equal(rows.size,0);
+});

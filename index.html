@@ -2476,6 +2476,8 @@ hitWidth: 46,
                 memory.delete(id);
                 createdHere.delete(id);
                 observedOnDisk.delete(id);
+                volatileReceipts.delete(id);
+                armStorageRecovery();
               };
               try {
                 if (win.navigator.locks?.request)
