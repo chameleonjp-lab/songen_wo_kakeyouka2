@@ -1719,7 +1719,7 @@ button.common-x-share { background:#000 !important; color:#fff !important; borde
 </dialog>
 <script>
 if (globalThis.location?.origin === "https://chameleonjp.com") {
-  for (const link of document.querySelectorAll('a[href^="https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html"], a[href="https://chameleonjp-lab.github.io/chameleonjp_lab/"]')) {
+  for (const link of document.querySelectorAll('a[href^="https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html"], a[href="https://chameleonjp-lab.github.io/chameleonjp_lab/"], a[href="https://chameleonjp-lab.github.io/songen_wo_kakeyouka/"], a[href="https://chameleonjp-lab.github.io/songen_wo_kakeyouka3/"]')) {
     link.href = location.origin + link.pathname + link.search + link.hash;
   }
 }
@@ -1783,7 +1783,7 @@ if (globalThis.location?.origin === "https://chameleonjp.com") {
     const GAME = Object.freeze({
       get title() { return SongenI18n.t("s001"); },
       slug: "songen_wo_kakeyouka2",
-      url: "https://chameleonjp-lab.github.io/songen_wo_kakeyouka2/",
+      url: globalThis.location?.origin === "https://chameleonjp.com" ? "https://chameleonjp.com/songen_wo_kakeyouka2/" : "https://chameleonjp-lab.github.io/songen_wo_kakeyouka2/",
       labUrl: (globalThis.location?.origin === "https://chameleonjp.com" ? "https://chameleonjp.com/chameleonjp_lab/" : "https://chameleonjp-lab.github.io/chameleonjp_lab/"),
       durationSec: 180,
       version: "songen_wo_kakeyouka2_v1_20260626_01_pending_score_retry"
