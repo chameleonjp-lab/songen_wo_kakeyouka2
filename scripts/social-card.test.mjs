@@ -34,4 +34,16 @@ test('home and large-card metadata use the same public PNG',()=>{
  const m=JSON.parse(fs.readFileSync(new URL('./pages-files.json',import.meta.url)));assert.equal(m.required.filter(x=>x==='assets/social-card.png').length,1);assert.ok([...m.required,...m.optional].every(x=>!x.includes('test-results')&&!x.endsWith('.svg')));
 });
 
-test('GitHub Pages is the sole canonical and runtime share destination',()=>{const game=html.match(/const GAME = Object\.freeze\(\{[\s\S]*?\n    \}\);/);assert.ok(game && game[0].includes('url: '+JSON.stringify(url)));for(const [key,v] of [['rel="canonical"','href'],['property="og:url"','content']])assert.ok(html.includes(key+' '+v+'="'+url+'"'));assert.ok(!html.includes("https://chameleonjp.codeberg.page/songen_wo_kakeyouka2/"));});
+test('static metadata stays on the published site and runtime sharing accepts exactly two hosts', () => {
+  const game = html.match(/const GAME = Object\.freeze\(\{[\s\S]*?\n    \}\);/)[0];
+  const expr = game.match(/\n      url: (.+),\n/)[1];
+  const next = 'https://chameleonjp.com';
+  for (const origin of [new URL(url).origin, next, next + '.invalid', 'http://chameleonjp.com']) {
+    const actual = vm.runInNewContext(expr, {location: {origin}});
+    assert.equal(actual, origin === next ? next + '/songen_wo_kakeyouka2/' : url);
+  }
+  for (const [key, v] of [['rel="canonical"', 'href'], ['property="og:url"', 'content']]) {
+    assert.ok(html.includes(key + ' ' + v + '="' + url + '"'));
+  }
+  assert.ok(!html.includes("https://chameleonjp.codeberg.page/songen_wo_kakeyouka2/"));
+});
