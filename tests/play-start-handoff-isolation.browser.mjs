@@ -14,7 +14,8 @@ const server=createServer((_req,res)=>res.writeHead(200,{'content-type':'text/ht
  ${impl}
  window.make=function(write,io={}){
    const host={navigator,localStorage,crypto,dispatchEvent:event=>dispatchEvent(event),
-     addEventListener(){},setTimeout(){return 1},clearTimeout(){},...io.host};
+     addEventListener(){},setTimeout(){return 1},clearTimeout(){}};
+   Object.defineProperties(host,Object.getOwnPropertyDescriptors(io.host??{}));
    return createSongen2StartHandoff(host,{enabled:true,now:()=>${t},load:io.load??(async()=>({PLAY_START_DURABLE_HANDOFF:1,recordPlayStart:write})), ...io.clock});
  };
  </script>`));
@@ -238,6 +239,42 @@ try {
    assert.equal(await original.evaluate(key=>localStorage.getItem(key),first),null);
    await original.evaluate(()=>window.finishFixturePage());
    assert.equal(await original.evaluate(key=>localStorage.getItem(key),first),null);
+
+   const quiet=await ending.newPage();
+   await quiet.goto(origin);
+   const quietId='6328fd01-3b2a-45ca-8f3c-54d22e089018';
+   const collisionId='cc541c2e-a848-4ced-be1f-ffb26853f585';
+   const trace=await quiet.evaluate(async ({quietId,collisionId,t})=>{
+    const events={}, timeouts=new Map(), calls=[];
+    let writable=false, tick=0;
+    const key=id=>'songen_wo_kakeyouka2:play-start-handoff:v1:'+id;
+    const storage={get length(){return localStorage.length;},key:i=>localStorage.key(i),
+      getItem:k=>localStorage.getItem(k),setItem:(k,v)=>{if(!writable)throw Error('fixture denied');localStorage.setItem(k,v);}};
+    const host={navigator:{onLine:false},localStorage:storage,
+      get indexedDB(){throw Error('fixture denies backup');},
+      addEventListener(n,f){events[n]=f;},
+      setTimeout(fn,ms){timeouts.set(++tick,{fn,ms});return tick;},clearTimeout(id){timeouts.delete(id);}};
+    const h=make((_slug,row)=>{calls.push(row);return true;},{host});
+    h.record(quietId);h.record(collisionId);await h.flush();
+    for(let i=0;i<12;i++)await Promise.resolve();
+    const before=[localStorage.getItem(key(quietId)),...Array.from(timeouts.values(),x=>x.ms)];
+    writable=true;
+    const prior=JSON.stringify({startedAt:t-1,legacyAttempted:true});
+    localStorage.setItem(key(collisionId),prior);
+    for(const [id,x] of [...timeouts]){timeouts.delete(id);x.fn();}
+    const retained=localStorage.getItem(key(quietId));
+    const preserved=localStorage.getItem(key(collisionId));
+    localStorage.removeItem(key(collisionId));
+    events.pagehide();events.pagehide();
+    const revived=localStorage.getItem(key(collisionId));
+    return {before,retained,preserved,prior,revived,calls};
+   },{quietId,collisionId,t});
+   assert.deepEqual(trace.before,[null,1000]);
+   assert.deepEqual(JSON.parse(trace.retained),{startedAt:t,legacyAttempted:false});
+   assert.equal(trace.preserved,trace.prior);
+   assert.equal(trace.revived,null,'do not recreate a same-id record after the other tab removed it');
+   assert.deepEqual(trace.calls,[]);
+   await quiet.close();
  } finally {await ending.close();}
  console.log(engine+': a failed module import and denied LocalStorage preserve an exact IndexedDB-only start across close, reopen and two concurrent tabs.');
 }finally{await browser?.close();server.close();}

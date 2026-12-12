@@ -2087,12 +2087,16 @@ hitWidth: 46,
       
       // This database contains only fixed start UUIDs/timestamps. No ranking data.
       function createBackup(host) {
-        let factory;
-        try { factory = host.indexedDB; } catch { return undefined; }
-        if (!factory) return undefined;
+        if (!('indexedDB' in host)) return undefined;
         const databaseName = 'songen_wo_kakeyouka2:pre-client-start-backup:v1';
         const storeName = 'receipts';
         const open = (create) => new Promise((resolve, reject) => {
+          const factory=host.indexedDB;
+          if (!factory) {
+            if (create) reject(Error('start backup unavailable'));
+            else resolve(null);
+            return;
+          }
           const req = factory.open(databaseName, 1);
           let blocked = false, absent = false;
           req.onblocked = () => { blocked = true; reject(Error('start backup blocked')); };
@@ -2158,6 +2162,8 @@ hitWidth: 46,
         const memory = new Map();
         const createdHere = new Set();
         const observedOnDisk = new Set();
+        const volatileReceipts=new Set();
+        let storageTimer, storageDelay=1000;
         const backup = createBackup(win), backed = new Map(), writing = new Map(), conflicts = new Set();
         let restoring;
         let backupReadTimer, backupReadFailures = 0;
@@ -2212,9 +2218,62 @@ hitWidth: 46,
         function saveBackup(id, receipt) {
           if (!backup || backed.has(id) || writing.has(id)) return;
           const key = keyPrefix+id, raw=JSON.stringify(receipt);
-          const task=backup.put(key,raw).then(()=>backed.set(id,raw))
-            .catch(()=>report("start_backup_write_failed")).finally(()=>writing.delete(id));
+          const task=backup.put(key,raw).then(()=>{
+            backed.set(id,raw);
+            volatileReceipts.delete(id);
+          }).catch(()=>report("start_backup_write_failed")).finally(()=>{
+            writing.delete(id);
+            armStorageRecovery();
+          });
           writing.set(id,task);
+        }
+        function armStorageRecovery() {
+          if (!volatileReceipts.size) {
+            if (storageTimer !== undefined) win.clearTimeout(storageTimer);
+            storageTimer=undefined;
+            storageDelay=1000;
+          } else if (storageTimer === undefined && [...volatileReceipts].some(id=>!writing.has(id))) {
+            storageTimer=win.setTimeout(()=>{
+              storageTimer=undefined;
+              storageDelay=Math.min(60_000,storageDelay*2);
+              void flush();
+            }, storageDelay);
+          }
+        }
+        function restoreVolatileReceipts(allowBackup=true) {
+          for (const id of volatileReceipts) {
+            const receipt=memory.get(id);
+            if (!receipt || conflicts.has(id)) {
+              volatileReceipts.delete(id);
+              continue;
+            }
+            if (observedOnDisk.has(id) || backed.has(id)) { volatileReceipts.delete(id); continue; }
+            if (writing.has(id) && allowBackup) continue;
+            try {
+              const raw=win.localStorage.getItem(keyPrefix+id);
+              let prior;
+              try { prior=readReceipt(raw); }
+              catch {
+                conflicts.add(id);
+                report("invalid_start_retained");
+                volatileReceipts.delete(id);
+                continue;
+              }
+              if (prior && prior.startedAt!==receipt.startedAt) {
+                conflicts.add(id);
+                report("start_backup_identity_conflict");
+                volatileReceipts.delete(id);
+                continue;
+              }
+              if (prior) remember(id,prior);
+              if (prior || persist(id,receipt)) {
+                volatileReceipts.delete(id);
+                continue;
+              }
+            } catch { /* The backup may be available even when LocalStorage is not. */ }
+            if(allowBackup)saveBackup(id,receipt);
+          }
+          armStorageRecovery();
         }
         function restoreBackup() {
           if (!backup) return Promise.resolve(true);
@@ -2284,7 +2343,11 @@ hitWidth: 46,
             const receipt = {startedAt:now(), legacyAttempted:false};
             createdHere.add(id);
             memory.set(id,receipt);
-            if(!persist(id,receipt))saveBackup(id,receipt);
+            if(!persist(id,receipt)){
+              volatileReceipts.add(id);
+              saveBackup(id,receipt);
+              armStorageRecovery();
+            }
           }
           void flush();
         }
@@ -2327,6 +2390,7 @@ hitWidth: 46,
             timer = win.setTimeout(flush, Math.max(1000, retryAt-now()));
         }
         function flush() {
+          if (!task) restoreVolatileReceipts();
           // Do not transfer a local receipt until the backup has been checked:
           // the same ID may exist there with a different timestamp.
           if (backup && !task) return restoreBackup().then(ready=>ready ? flushRecovered() : undefined);
@@ -2412,6 +2476,8 @@ hitWidth: 46,
                 memory.delete(id);
                 createdHere.delete(id);
                 observedOnDisk.delete(id);
+                volatileReceipts.delete(id);
+                armStorageRecovery();
               };
               try {
                 if (win.navigator.locks?.request)
@@ -2448,16 +2514,8 @@ hitWidth: 46,
         win.addEventListener("online", flush);
         win.addEventListener("pageshow", flush);
         win.addEventListener("pagehide", () => {
-          // Only rescue starts never observed on disk. A removed saved receipt
-          // may already have been acknowledged in a different tab.
-          for (const id of createdHere) {
-            if (observedOnDisk.has(id) || backed.has(id) || conflicts.has(id)) continue;
-            const receipt = memory.get(id);
-            if (!receipt) continue;
-            try {
-              if (win.localStorage.getItem(keyPrefix + id) === null) persist(id, receipt);
-            } catch { report("start_storage_read_failed"); }
-          }
+          // Preserve a just-recovered synchronous store even if closing immediately.
+          restoreVolatileReceipts(false);
           void flush();
         });
         void flush();
